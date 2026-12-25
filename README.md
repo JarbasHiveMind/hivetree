@@ -1,62 +1,82 @@
-# hivetree — a three-tier HiveMind test mesh
+# hivetree
+<!-- agent-hint
+covers: what the test mesh is, how to start it and how to run its probes
+source: docker-compose.yml, Dockerfile, entrypoint.sh, probes/tree_probe.py, .env.example
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
 
-A disposable multi-node HiveMind deployment for exercising the parts of the
-protocol a single hub can not reach: multi-hop routing, cross-subtree delivery,
-and relay-loss resilience.
+hivetree is a test mesh of three [hivemind-core](https://github.com/JarbasHiveMind/HiveMind-core) nodes in Docker Compose: one root and two relays.
+A probe script connects clients to the nodes and sends messages across the mesh.
+Use it to test the routing between nodes, which one server cannot show.
 
-```
-            m0   root master + echo agent      host :6700
-           /  \
-         r1    r2   relays, upstream -> m0      host :6701 / :6702
-        /  \   /  \
-   sat-1a 1b 2a 2b   leaf probe clients (not containers)
-```
+The repository is not a Python package. You clone it and run it.
 
-Each node runs one container: a local OVOS messagebus plus `hivemind-core`. The
-root also runs a small echo agent that answers an utterance with `echo <text>`,
-so a message that travels up the tree produces a `speak` that routes back — no
-skill model load, the tree forms in seconds. Relays carry an empty bus; their
-downstream traffic escalates to the root.
+## Requirements
 
-Upstream links are pre-wired: each relay holds a fixed client credential on the
-root (see `.env`), so `docker compose up` forms the tree with no manual copy
-step. Every client is granted the full routing message-type whitelist
-(`hivemind-core` is deny-by-default).
+- Git
+- Docker with Compose
+- [uv](https://docs.astral.sh/uv/), for the probe script
 
-## Run
+## Run the mesh
 
-```
-cp .env.example .env               # throwaway test credentials for the tree
+```bash
+git clone https://github.com/JarbasHiveMind/hivetree
+cd hivetree
+cp .env.example .env
 docker compose --env-file .env build
 docker compose --env-file .env up -d
-docker compose logs -f r1 r2        # look for "Upstream master: m0:5678" + a Noise session
+docker compose logs -f r1 r2
 ```
 
-## Probe
+The mesh is ready when `r1` and `r2` each log `protocol v3 Noise session established`.
+Press Ctrl+C to leave the log.
 
-From the docker host, against the published ports:
+The root `m0` listens on host port 6700. The relays `r1` and `r2` listen on host ports 6701 and 6702.
+The credentials in `.env.example` are public test values. Use them only for this mesh.
 
-```
-~/hivemind/.venv/bin/python -u probes/tree_probe.py all
-```
+## Run the probes
 
-Tests: `escalate` (leaf → root agent → back, two hops), `propagate` (fan-out
-across subtrees), `intercom` (targeted cross-subtree delivery), `query`
-(participation binding: the answer returns only to the asking leaf, and a forged
-`is_response` from another subtree is dropped).
+Run these commands in the `hivetree` directory:
 
-Relay-loss check (the emit path must keep serving other peers when one relay
-dies):
-
-```
-docker stop hivetree-r1     # then re-run a probe on an r2 leaf; it must not stall
+```bash
+uv venv
+uv pip install --python .venv/bin/python --prerelease=allow hivemind-bus-client
+export XDG_CONFIG_HOME="$PWD/client-config"
+.venv/bin/python -u probes/tree_probe.py all
 ```
 
-## Tear down
+`--prerelease=allow` is necessary, because the probe script calls a method that the newest stable `hivemind-bus-client` does not have.
+`XDG_CONFIG_HOME` keeps the client identities in `client-config`, away from your own files.
 
+The script prints these lines between the client logs when each probe succeeds:
+
+```text
+VERDICT escalate: SENT - one-way push to root; delivery confirmed in m0 handle_escalate_message log (r1 -> m0)
+VERDICT propagate: PASS - propagate fanned across subtrees to sat-2b
+VERDICT intercom: PASS - delivered to sat-2b only
+VERDICT query-forgery: SAFE - forged answer not delivered
 ```
+
+The `escalate` line does not prove delivery: the probe does not read the log of `m0`.
+[Probes](docs/probes.md) tells you what each line proves.
+
+## Stop the mesh
+
+```bash
 docker compose down -v
 ```
 
-The image installs the latest HiveMind alphas plus the pinned `hivemind-core`
-wheel in `wheels/`, so the mesh runs the exact build under test.
+## Documentation
+
+| Page | What you get there |
+| --- | --- |
+| [Run the mesh](docs/run-the-mesh.md) | The three nodes, the ready signs, the logs, the package versions and the reset |
+| [Probes](docs/probes.md) | What each probe sends, what it proves, and the relay loss check |
+| [Configuration](docs/configuration.md) | The credentials, the container variables, the server file and the echo agent |
+| [Testing Mesh](https://jarbashivemind.github.io/HiveMind-community-docs/developers/testing-mesh/) | The HiveMind community docs page for this mesh |
+
+## License
+
+Apache 2.0. See [LICENSE](LICENSE).
